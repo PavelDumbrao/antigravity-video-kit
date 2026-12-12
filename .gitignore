@@ -1,0 +1,17 @@
+.env
+.env.*
+!.env.example
+services/
+work/
+out/
+*.db
+*.db-wal
+*.db-shm
+*.key
+local_defaults.json
+setting.toml
+__pycache__/
+*.py[cod]
+.venv/
+.DS_Store
+Thumbs.db
