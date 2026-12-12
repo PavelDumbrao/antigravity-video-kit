@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import http.cookiejar
 import json
 import os
 import platform
@@ -34,7 +35,11 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-LOCAL_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+COOKIE_JAR = http.cookiejar.CookieJar()
+LOCAL_OPENER = urllib.request.build_opener(
+    urllib.request.ProxyHandler({}),
+    urllib.request.HTTPCookieProcessor(COOKIE_JAR),
+)
 
 
 def protect_file(path: Path) -> None:
@@ -517,6 +522,135 @@ async function initializeExtension() {
     return "APPLIED (local_defaults.json created + protected)"
 
 
+def configure_vids_autosync(
+    base_dir: Path, push_token: str | None, remark: str
+) -> str:
+    vids_dir = base_dir / "vids2api"
+    ext_dir = vids_dir / "extension"
+    bg_path = ext_dir / "background.js"
+    if not bg_path.exists():
+        return f"FAILED (missing {bg_path})"
+
+    vids_env = parse_env(vids_dir / ".env")
+    vids_url = f"http://{vids_env.get('VIDS2API_HOST', '127.0.0.1')}:{vids_env.get('VIDS2API_PORT', '8687')}"
+
+    tok = (push_token or "").strip()
+    if not tok:
+        pw = vids_env.get("VIDS2API_ADMIN_PASSWORD", "")
+        if not pw:
+            return "FAILED (no VIDS2API_ADMIN_PASSWORD and no --vids-push-token)"
+        try:
+            login_req = urllib.request.Request(
+                f"{vids_url}/api/admin/login",
+                data=json.dumps(
+                    {
+                        "username": vids_env.get("VIDS2API_ADMIN_USERNAME", "admin"),
+                        "password": pw,
+                    }
+                ).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with LOCAL_OPENER.open(login_req, timeout=10) as resp:
+                resp.read()
+
+            get_req = urllib.request.Request(f"{vids_url}/api/config/extension", method="GET")
+            with LOCAL_OPENER.open(get_req, timeout=10) as resp:
+                cur_cfg = json.loads(resp.read().decode("utf-8"))
+
+            cur_tok = (cur_cfg.get("push_token") or "").strip()
+            cur_enabled = bool(cur_cfg.get("enabled"))
+            if not cur_enabled or not cur_tok:
+                post_body = {
+                    "enabled": True,
+                    "regenerate": not bool(cur_tok),
+                    "auto_enable_on_update": True,
+                }
+                if cur_tok:
+                    post_body["push_token"] = cur_tok
+                set_req = urllib.request.Request(
+                    f"{vids_url}/api/config/extension",
+                    data=json.dumps(post_body).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with LOCAL_OPENER.open(set_req, timeout=10) as resp:
+                    cur_cfg = json.loads(resp.read().decode("utf-8"))
+                tok = (cur_cfg.get("push_token") or "").strip()
+            else:
+                tok = cur_tok
+            if not tok:
+                return "FAILED (Vids2API returned empty push_token)"
+        except Exception as exc:
+            return f"FAILED (cannot configure Vids2API extension push at {vids_url}: {exc})"
+
+    defaults = {
+        "serverUrl": vids_url,
+        "pushToken": tok,
+        "remark": remark.strip() or "local-auto",
+    }
+    defaults_path = ext_dir / "local_defaults.json"
+    defaults_path.write_text(
+        json.dumps(defaults, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    protect_file(defaults_path)
+
+    bg_src = bg_path.read_text(encoding="utf-8-sig")
+    if "/* avk-vids-autosync */" not in bg_src:
+        old_get_settings = """function getSettings() {
+  return chrome.storage.local
+    .get({ serverUrl: "", pushToken: "", remark: "" })
+    .then((stored) => ({
+      serverUrl: (stored.serverUrl || "").trim().replace(/\\/+$/, ""),
+      pushToken: (stored.pushToken || "").trim(),
+      remark: (stored.remark || "").trim(),
+    }));
+}"""
+        new_get_settings = """/* avk-vids-autosync */
+async function getSettings() {
+  const stored = await chrome.storage.local.get({ serverUrl: "", pushToken: "", remark: "" });
+  let serverUrl = (stored.serverUrl || "").trim().replace(/\\/+$/, "");
+  let pushToken = (stored.pushToken || "").trim();
+  let remark = (stored.remark || "").trim();
+  if (!serverUrl || !pushToken) {
+    try {
+      const resp = await fetch(chrome.runtime.getURL("local_defaults.json"));
+      if (resp.ok) {
+        const defaults = await resp.json();
+        serverUrl = serverUrl || String(defaults.serverUrl || "").trim().replace(/\\/+$/, "");
+        pushToken = pushToken || String(defaults.pushToken || "").trim();
+        remark = remark || String(defaults.remark || "").trim();
+        if (serverUrl && pushToken) {
+          await chrome.storage.local.set({ serverUrl, pushToken, remark });
+        }
+      }
+    } catch (_err) {
+      // Optional local_defaults.json not present.
+    }
+  }
+  return { serverUrl, pushToken, remark };
+}
+
+chrome.runtime.onInstalled.addListener(() => {
+  getSettings()
+    .then((s) => {
+      if (s.serverUrl && s.pushToken) {
+        return pushAccount();
+      }
+      return null;
+    })
+    .catch((err) => {
+      console.warn("Vids2API auto-sync on install skipped:", err && err.message ? err.message : err);
+    });
+});"""
+        if old_get_settings not in bg_src:
+            return f"FAILED (anchor 'getSettings' not found in {bg_path})"
+        bg_src = bg_src.replace(old_get_settings, new_get_settings, 1)
+        bg_path.write_text(bg_src, encoding="utf-8")
+
+    return "APPLIED (local_defaults.json created + protected)"
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Apply known fixes to Vids2API and Flow2API")
     parser.add_argument("--base", type=Path, default=Path.home() / "hardcoding-video-stack")
@@ -525,8 +659,20 @@ def main() -> int:
         action="store_true",
         help="Write Flow2API-Token-Updater/local_defaults.json for 1-click setup (requires running flow2api or --connection-token)",
     )
+    parser.add_argument(
+        "--auto-sync-vids",
+        action="store_true",
+        help="Enable Vids2API extension push and write vids2api/extension/local_defaults.json (requires running vids2api or --vids-push-token)",
+    )
+    parser.add_argument(
+        "--auto-sync-all",
+        action="store_true",
+        help="Enable both --auto-sync-vids and --auto-sync-flow for zero-password 2-click Chrome setup",
+    )
     parser.add_argument("--email", default="", help="Optional Google account email for --auto-sync-flow")
     parser.add_argument("--connection-token", default=None, help="Optional Flow2API connection_token")
+    parser.add_argument("--vids-push-token", default=None, help="Optional Vids2API extension push_token")
+    parser.add_argument("--vids-remark", default="local-auto", help="Account label for --auto-sync-vids")
     args = parser.parse_args()
 
     base_dir = args.base.expanduser().resolve()
@@ -541,9 +687,13 @@ def main() -> int:
         ("5. Flow2API-Token-Updater", patch_flow_updater(updater_dir)),
     ]
 
-    if args.auto_sync_flow:
+    if args.auto_sync_flow or args.auto_sync_all:
         results.append(
             ("6. Flow2API-Token-Updater auto-sync", configure_flow_autosync(base_dir, args.email, args.connection_token))
+        )
+    if args.auto_sync_vids or args.auto_sync_all:
+        results.append(
+            ("7. Vids2API extension auto-sync", configure_vids_autosync(base_dir, args.vids_push_token, args.vids_remark))
         )
 
     failed = False

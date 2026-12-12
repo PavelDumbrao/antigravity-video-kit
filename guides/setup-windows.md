@@ -78,27 +78,23 @@ python scripts/apply_patches.py
 
 ---
 
-## 5. Подключение аккаунта в Chrome
+## 5. Подключение аккаунта в Chrome (режим «2 клика без паролей»)
 
-### Шаг А. `Vids2API` (без капчи!)
-1. Откройте `http://127.0.0.1:8687/` → сверху справа переключите язык на **English**.
-2. Войдите: логин `admin`, пароль скопируйте из `vids2api\.env` (`VIDS2API_ADMIN_PASSWORD=`). *(Если идёт Zoom-демонстрация — сначала поставьте экран на паузу!)*
-3. Откройте **System config → Extension push** → включите тумблер **Enable push endpoint** → нажмите **Save** → скопируйте токен (`ext_...`).
-4. В Chrome откройте `chrome://extensions`, включите **Режим разработчика** (справа вверху), нажмите **Загрузить распакованное расширение** и выберите папку **`hardcoding-video-stack\vids2api\extension`**.
-5. Откройте `https://vids.google.com` и создайте новый пустой документ Vids.
-6. Нажмите на чёрный значок **`V`** справа от адресной строки:
-   - Сервер: `http://127.0.0.1:8687` *(без `/api/extension/push`)*
-   - Токен: ваш `ext_...`
-   - Нажмите синюю кнопку отправки.
+1. Откройте в Chrome под вашим аккаунтом Google AI Pro / Ultra:
+   - `https://vids.google.com` (создайте новый пустой документ Vids);
+   - `https://flow.google.com/projects`.
+2. При запущенных серверах выполните (или пусть это сделает ваш агент), подставив свой email:
+   ```powershell
+   python scripts/apply_patches.py --auto-sync-all --email "your.email@gmail.com"
+   ```
+   Скрипт сам включит Extension Push в `Vids2API`, заберёт оба токена, сохранит их в закрытые `local_defaults.json` (`icacls`) и научит расширения отправлять сессию автоматически при загрузке — **вам не нужно заходить в панели `127.0.0.1` и копировать пароли**.
+3. В Chrome откройте `chrome://extensions`, включите **Режим разработчика** (справа вверху) и 2 раза нажмите **Загрузить распакованное расширение**:
+   - сначала выберите **`hardcoding-video-stack\vids2api\extension`**;
+   - затем выберите **`hardcoding-video-stack\Flow2API-Token-Updater`** *(⚠️ НЕ `flow2api\extension` — это воркер капчи!)*.
 
-### Шаг Б. `Flow2API`
-> ⚠️ Не перепутайте! Папку `flow2api\extension` **НЕ берём** — это воркер капчи. Нам нужна отдельная папка **`hardcoding-video-stack\Flow2API-Token-Updater`**.
-
-1. Откройте `http://127.0.0.1:8000/` → **English** → войдите (`admin` + `FLOW2API_ADMIN_PASSWORD` из `flow2api\.env`).
-2. В разделе **System Config** скопируйте **Connection Token**.
-3. В `chrome://extensions` нажмите **Загрузить распакованное расширение** и выберите **`hardcoding-video-stack\Flow2API-Token-Updater`**.
-4. Откройте в соседней вкладке `https://flow.google.com/projects`.
-5. Нажмите на значок расширения Flow2API Token Updater, вставьте адрес `http://127.0.0.1:8000/api/plugin/update-token`, `Connection Token` и ваш email Google → нажмите **Save & Test**.
+### Запасной ручной путь (если подключаете через панель браузера)
+- **`Vids2API`:** откройте `http://127.0.0.1:8687/` → **English** → `admin` + пароль из `vids2api\.env` → **System config → Extension push** → **Enable & Save** → скопируйте `ext_...` и вставьте его в значок **`V`** вместе с `http://127.0.0.1:8687`. *(В Zoom поставьте экран на паузу!)*
+- **`Flow2API`:** откройте `http://127.0.0.1:8000/` → **System Config** → скопируйте **Connection Token** и вставьте его в расширение `Flow2API-Token-Updater` с адресом `http://127.0.0.1:8000/api/plugin/update-token` и вашим email.
 
 ### Проверка
 ```powershell

@@ -66,20 +66,21 @@ python3 scripts/check_health.py --base ~/hardcoding-video-stack
 
 ---
 
-## 5. Подключение расширений в Chrome / Comet
+## 5. Подключение расширений в Chrome / Comet (режим «2 клика без паролей»)
 
-Шаги в браузере полностью совпадают с Windows:
+1. Откройте в Chrome / Comet под вашим аккаунтом Google AI:
+   - `https://vids.google.com` (создайте новый пустой документ Vids);
+   - `https://flow.google.com/projects`.
+2. При запущенных серверах выполните (или пусть сделает агент):
+   ```bash
+   python3 scripts/apply_patches.py --base ~/hardcoding-video-stack --auto-sync-all --email "<ваш_email@gmail.com>"
+   ```
+   Скрипт сам настроит оба токена в закрытых `local_defaults.json` (`chmod 600`) — вам не нужно открывать `127.0.0.1` и копировать пароли из `.env`.
+3. В `chrome://extensions` включите **Режим разработчика** и 2 раза нажмите **Загрузить распакованное расширение**:
+   - выберите `~/hardcoding-video-stack/vids2api/extension`;
+   - выберите `~/hardcoding-video-stack/Flow2API-Token-Updater` *(⚠️ НЕ `flow2api/extension`!)*.
 
-1. **Vids2API (`http://127.0.0.1:8687/`):**
-   - переключите язык на **English**, войдите (`admin` + пароль из `~/hardcoding-video-stack/vids2api/.env`);
-   - в **System config → Extension push** включите тумблер, нажмите **Save**, скопируйте `ext_...`;
-   - в `chrome://extensions` включите **Режим разработчика** → **Загрузить распакованное расширение** → выберите `~/hardcoding-video-stack/vids2api/extension`;
-   - откройте пустой документ на `https://vids.google.com`, нажмите значок **`V`**, введите `http://127.0.0.1:8687` и `ext_...` → нажмите синюю кнопку.
-
-2. **Flow2API (`http://127.0.0.1:8000/`):**
-   - **НЕ берите** `flow2api/extension`! В `chrome://extensions` загрузите **`~/hardcoding-video-stack/Flow2API-Token-Updater`**;
-   - скопируйте **Connection Token** из **System Config** в `http://127.0.0.1:8000/`;
-   - откройте `https://flow.google.com/projects`, нажмите значок расширения, вставьте `http://127.0.0.1:8000/api/plugin/update-token`, `Connection Token` и ваш email Google → **Save & Test**.
+*(Запасной ручной путь: в `http://127.0.0.1:8687/` скопировать `ext_...` в значок `V`, а в `http://127.0.0.1:8000/` — `Connection Token` в `Flow2API-Token-Updater`.)*
 
 Проверьте подключение и квоты:
 ```bash
