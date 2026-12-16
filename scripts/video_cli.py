@@ -60,10 +60,13 @@ def raw_b64(path: str) -> str:
     return base64.b64encode(Path(path).read_bytes()).decode("ascii")
 
 
-def data_uri(path: str) -> str:
+def data_uri(path: str, default_mime: str = "image/png") -> str:
     """Return data:<mime>;base64,... URI (required by Flow2API)."""
-    mt = mimetypes.guess_type(path)[0] or "image/png"
+    mt = mimetypes.guess_type(path)[0] or default_mime
     return f"data:{mt};base64," + base64.b64encode(Path(path).read_bytes()).decode("ascii")
+
+
+_DATA_URI_RE = re.compile(r"^data:([^;]+);base64,(.+)$", re.DOTALL)
 
 
 def is_local_url(url: str) -> bool:
@@ -77,6 +80,11 @@ def open_url(req: urllib.request.Request, timeout: int = 180):
 
 
 def download_bytes(url: str, headers: dict[str, str] | None = None, attempts: int = 4, timeout: int = 180) -> bytes:
+    if url.startswith("data:"):
+        m = _DATA_URI_RE.match(url.strip())
+        if not m:
+            raise RuntimeError("Invalid data URI returned by server")
+        return base64.b64decode(m.group(2).strip(), validate=True)
     last_err: Exception | None = None
     for i in range(max(1, attempts)):
         try:
@@ -288,18 +296,31 @@ def cmd_vids_speech(args: argparse.Namespace) -> int:
     return 0
 
 
-def _flow_call(model: str, prompt: str, images: list[str], extend_id: str, timeout: int) -> tuple[str, str]:
+def _flow_call(
+    model: str,
+    prompt: str,
+    images: list[str],
+    extend_id: str,
+    timeout: int,
+    *,
+    upsample_id: str = "",
+    video_path: str = "",
+) -> tuple[str, str]:
     base = os.environ.get("FLOW2API_URL", "http://127.0.0.1:8000").rstrip("/")
     key = os.environ.get("FLOW2API_API_KEY", "").strip()
     if not key:
         raise RuntimeError("FLOW2API_API_KEY не задан (проверьте .env)")
 
     content: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
+    if video_path:
+        content.append({"type": "video_url", "video_url": {"url": data_uri(video_path, default_mime="video/mp4")}})
     for img in images:
         content.append({"type": "image_url", "image_url": {"url": data_uri(img)}})
     if extend_id:
         content.append({"type": "image_url", "image_url": {"url": f"extend://{extend_id}"}})
-    use_list = bool(images or extend_id)
+    if upsample_id:
+        content.append({"type": "image_url", "image_url": {"url": f"upsample://{upsample_id}"}})
+    use_list = bool(images or extend_id or upsample_id or video_path)
     body = json.dumps(
         {
             "model": model,
@@ -339,7 +360,7 @@ def _flow_call(model: str, prompt: str, images: list[str], extend_id: str, timeo
 
     m_vid = re.search(r"<video[^>]+src=['\"]([^'\"]+)['\"]", full)
     m_img = re.search(r"!\[[^\]]*\]\(([^)]+)\)", full)
-    m_url = re.search(r"(https?://[^\s'\"<>)]+)", full)
+    m_url = re.search(r"((?:https?://|data:(?:image|video|audio)/[A-Za-z0-9.+_-]+;base64,)[^\s'\"<>)]+)", full)
     media_url = ""
     if m_vid:
         media_url = m_vid.group(1)
@@ -365,7 +386,13 @@ def cmd_flow_image(args: argparse.Namespace) -> int:
 
 def cmd_flow_video(args: argparse.Namespace) -> int:
     media_url, media_id = _flow_call(
-        args.model, args.prompt, args.image or [], args.extend or "", args.timeout
+        args.model,
+        args.prompt,
+        args.image or [],
+        args.extend or "",
+        args.timeout,
+        upsample_id=args.upsample or "",
+        video_path=args.video or "",
     )
     raw = download_bytes(media_url, timeout=300)
     out = _save_out(args.out, raw)
@@ -414,11 +441,13 @@ def build_parser() -> argparse.ArgumentParser:
     fi.add_argument("--out", required=True)
     fi.set_defaults(func=cmd_flow_image)
 
-    fv = sub.add_parser("flow-video", help="Generate or extend video via Flow2API (Omni / Veo)")
+    fv = sub.add_parser("flow-video", help="Generate, edit (V2V), extend, or upscale video via Flow2API (Omni / Veo)")
     fv.add_argument("--model", default="omni-1.2-flash-3s-landscape")
     fv.add_argument("--prompt", required=True)
     fv.add_argument("--image", action="append", default=[])
+    fv.add_argument("--video", default="", help="Optional input MP4 path for V2V edit (requires PR #214 / video_url support)")
     fv.add_argument("--extend", default="", help="MEDIA_ID from previous Flow generation")
+    fv.add_argument("--upsample", default="", help="MEDIA_ID from previous Flow clip for 1080p/4K upscale")
     fv.add_argument("--timeout", type=int, default=900)
     fv.add_argument("--out", required=True)
     fv.set_defaults(func=cmd_flow_video)

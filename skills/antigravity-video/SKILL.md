@@ -55,12 +55,22 @@ description: Генерация фото, видео 720p/1080p/4K и речи �
    python3 scripts/video_cli.py flow-image --model gemini-nano-banana-3-landscape-2k --prompt "..." --out out/nb3.jpg
    ```
 
-6. **Видео в `Flow2API` (Omni 1.2 Flash со звуком) и продление (`--extend`):**
+6. **Видео в `Flow2API` (Omni 1.2 Flash со звуком), продление (`--extend`), апскейл (`--upsample`) и V2V (`--video`):**
    ```bash
    python3 scripts/video_cli.py flow-video --model omni-1.2-flash-6s-portrait --prompt "..." --out out/f1.mp4
-   # Если нужно продлить сразу по MEDIA_ID:
+   # Продлить сразу по MEDIA_ID:
    python3 scripts/video_cli.py flow-video --model omni-1.2-flash-extend-6s-portrait --extend "<MEDIA_ID>" --prompt "..." --out out/f2.mp4
+   # Нативный апскейл 4K / 1080p по MEDIA_ID одиночного клипа (<=15 с):
+   python3 scripts/video_cli.py flow-video --model omni-1.2-flash-upscale-4k-portrait --upsample "<MEDIA_ID>" --prompt "upscale" --out out/f1_4k.mp4
    ```
+
+7. **Лайфхак: нативный `4K` / `1080p` апскейл ЛЮБОГО внешнего MP4 (короткого и длинного по 10 с параллельно):**
+   - Напрямую `upsample` в Flow берёт только внутренний `MEDIA_ID`, но внешний ролик (`3–10 с`) можно прогнать через `V2V` (`--video clip.mp4`, требуется поддержка PR #214 `jIps6` в `flow2api`) с промптом полного сохранения оригинала (`Keep the source video completely unchanged: ...`) и тут же передать полученный `MEDIA_ID` в `--upsample` `4K` (`50` кр.) или `1080p` (`0` кр. до 10 с на Ultra!).
+   - Для длинных роликов (напр. `60 с`) используйте `scripts/parallel_upscale_4k.py`: сам проверит длину видеопотока `streams[0]`, нарежет по `10 с`, параллельно прогонит `V2V` (6 потоков) → `4K` (3 потока) и склеит `-c:v copy` с возвратом оригинального звука:
+   ```bash
+   python3 scripts/parallel_upscale_4k.py --input clip_60s.mp4 --out out/clip_60s_4k.mp4 --resolution 4k
+   ```
+   *(Оценка бюджета 1 минуты 4K: ~`480` кр. Flow = `6×30 V2V + 6×50 4K`; на говорящих головах/мелком тексте проверяйте 10-сек кусок глазами до прогона всего ролика.)*
 
 ---
 
@@ -82,7 +92,9 @@ description: Генерация фото, видео 720p/1080p/4K и речи �
 - Запросы с локальной машины к `127.0.0.1` через стандартный `urllib` или `curl.exe` на Windows с Clash Verge падают с `HTTP 400 Bad Request` → всегда использовать `ProxyHandler({})` в Python и `--noproxy 127.0.0.1,localhost` в `curl.exe` (в `video_cli.py` и `check_health.py` встроено). _(Antigravity · Gemini 4 Neon (High) · 12.12.2026)_
 - Передача `data:image/png;base64,...` в `Vids2API` даёт `400 invalid_image`, а в `Flow2API` наоборот требуется `data:` URI → использовать `video_cli.py`, который разделяет форматы автоматически. _(Antigravity · Gemini 4 Neon (High) · 12.12.2026)_
 - Ссылки на медиа из `Flow2API` короткоживущие и приходят с кавычками или в `<video src='...'>` без расширения → скачивать сразу и очищать кавычки. _(Antigravity · Gemini 4 Neon (High) · 12.12.2026)_
-- В `Vids2API` `upscale` / `extend` / `edit` через `source_id` работают только до следующей генерации на том же аккаунте, а передача внешнего MP4 в `edit` может зависать на `acceptance_unknown` → цепочки `base -> extend -> upscale` выполнять подряд, без перерыва на другие задачи. _(Antigravity · Gemini 4 Neon (High) · 12.12.2026)_
+- В `Vids2API` `upscale` / `extend` / `edit` через `source_id` работают только до следующей генерации на том же аккаунте, а передача внешнего MP4 через `video_base64` отклоняется Google с `400 INVALID_ARGUMENT / REQUEST_REFUSED` → цепочки `base -> extend -> upscale` выполнять подряд без перерыва, а внешний MP4 вести в `Flow2API` (PR #214 `jIps6`). _(Antigravity · Gemini 4 Neon (High) · 12.12.2026; дополнено 16.12.2026)_
+- При нарезке длинного видео на чанки для параллельного V2V→4K обязательно проверять `ffprobe` раздельно по потокам (`streams[0].duration` vs `format.duration`, чтобы не нарезать пустые аудиохвосты) и при `tokens_expiring_within_1h > 0` делать префлайт `refresh-at` до запуска пачки. _(Antigravity · Gemini 4 Hydrogen (High) · 16.12.2026)_
+- При настройке авто-фолбека капчи (`apply_patches.py`) `POST /api/captcha/config` затирает непереданные поля `None` → задавайте резервный ключ `yescaptcha` через UI или передавайте все поля `yescaptcha_*` вместе с `captcha_method`. _(Antigravity · Gemini 4 Hydrogen (High) · 16.12.2026)_
 
 ---
 
@@ -91,3 +103,4 @@ description: Генерация фото, видео 720p/1080p/4K и речи �
 | Дата | Харнесс · модель | Что сделано |
 |---|---|---|
 | 12.12.2026 | Antigravity · Gemini 4 Neon (High) | Создан начальный кроссплатформенный скилл `antigravity-video` для `antigravity-video-kit` (Windows, macOS, VPS) на базе опыта Павла и Александры |
+| 16.12.2026 | Antigravity · Gemini 4 Hydrogen (High) | Добавлены патч PR #215 (`lh3` изображения), авто-фолбек капчи YesCaptcha (`180s` cooldown), 20-мин автопуш токена, `--upsample`/`--video`/`data:` URI в `video_cli.py` и `parallel_upscale_4k.py` для минутного 4K-апскейла |

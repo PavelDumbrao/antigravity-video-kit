@@ -39,12 +39,14 @@
 - **Видео:**
   - `omni-1.2-flash-{3..15}s-{landscape,portrait}` (11–15 с требуют подписки)
   - `omni-1.2-flash-extend-{3..10}s-{landscape,portrait}` (передаётся `extend://<MEDIA_ID>`)
+  - `omni-1.2-flash-upscale-{1080p,4k}-{landscape,portrait}` (передаётся `upsample://<MEDIA_ID>`, только для одиночных клипов `<=15 с`)
   - `veo-3.1-{lite,fast,quality}-{4,6,8}s-{landscape,portrait}`
   - `veo-3.1-{lite,fast,quality}-i2v-{4,6}s-{landscape,portrait}`
   - `veo-3.1-{lite,fast}-r2v-8s-{landscape,portrait}` (до 3 реф-картинок)
 
 ### Капча в `Flow2API`
 - В отличие от `Vids2API`, Google Flow требует решения reCAPTCHA Enterprise:
-  - `personal` / `browser`: локальный браузер (бесплатно, cookie никуда не уходят — удобно в Docker на VPS).
-  - `yescaptcha` / `capsolver` / `twocaptcha` / `captcharun`: платный API-ключ в **System Config** (стабильно на ноутбуках Windows/macOS без лишнего браузера).
-  - `flow2api_team`: встроенный внешний сервис, **отправляет cookie аккаунта на сторонний сервер** — использовать с осторожностью или не включать на основном аккаунте.
+  - `personal` / `browser`: локальный браузер (бесплатно, cookie никуда не уходят — удобно в Docker на VPS, но может блокироваться новым CSP Google `require-trusted-types-for 'script'`).
+  - `yescaptcha` / `capsolver` / `twocaptcha` / `captcharun`: платный API-ключ в **System Config** (для `yescaptcha` рекомендуется `RecaptchaV3TaskProxylessM1S9`, ~35 pts ≈ ¥0.035 за токен; обязательно синхронизируется `solution.userAgent`).
+  - `flow2api_team`: встроенный внешний сервис, **отправляет cookie аккаунта на сторонний сервер** — использовать с осторожностью (с 16.12.2026 возможен `502`).
+  - **Авто-фолбек (`apply_patches.py`):** при `HTTP >= 500` или отказе основного режима `FlowClient` автоматически переключается на настроенный платный API-солвер (`yescaptcha` приоритетом) и ставит 180-секундный cooldown на `flow2api_team`.

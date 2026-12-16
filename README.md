@@ -11,8 +11,8 @@
    - видео **Omni 1.2 Flash** (3–15 сек со звуком, `extend`) и **Veo 3.1** (до 1080p на Pro и 4K на Ultra).
 
 > **Главная проблема «из коробки» уже решена в этом наборе.**
-> Обычные репозитории `vids2api` и `flow2api` на свежем Chrome (Manifest V3), Windows с VPN (Clash Verge) и актуальном Google Vids выдают 5 разных ошибок подряд (`user gesture`, `缺少 SID, HSID`, `Unexpected Vids document initialization`, `Unexpected Vids media URL`, `HTTP 400` через локальный прокси).
-> Скрипты этого набора **автоматически патчат все известные грабли**, настраивают локальную безопасность (`127.0.0.1`, случайные пароли, `chmod 600` / `icacls`) и ставят агенту готовый скилл.
+> Обычные репозитории `vids2api` и `flow2api` на свежем Chrome (Manifest V3), Windows с VPN (Clash Verge) и актуальном Google Vids/Flow выдают 7 разных ошибок подряд (`user gesture`, `缺少 SID, HSID`, `Unexpected Vids document initialization`, `Unexpected Vids media URL`, `HTTP 400` через локальный прокси, `Flow frontend image RPC returned no downloadable media` на `lh3`-ссылках с 15.12.2026 и падение капчи `502` / Google CSP `Trusted Types`).
+> Скрипты этого набора **автоматически патчат все известные грабли** (включая PR #215 для картинок и авто-фолбек капчи `primary → yescaptcha` с 180-с cooldown), настраивают локальную безопасность (`127.0.0.1`, случайные пароли, `chmod 600` / `icacls`), 20-минутный автопуш сессии и ставят агенту готовый скилл.
 
 ---
 
@@ -71,9 +71,10 @@ antigravity-video-kit/
 ├── scripts/
 │   ├── preflight.py                 # Проверка ОС, Python, Git, портов и доступа к Flow/Vids
 │   ├── setup_services.py            # Клонирование, .venv, случайные ключи, 127.0.0.1, права, ярлыки
-│   ├── apply_patches.py             # Автопатчи всех 5 известных ошибок Vids2API и Flow2API
+│   ├── apply_patches.py             # Автопатчи всех 7 известных ошибок Vids2API, Flow2API (lh3 + fallback) и автопуша
 │   ├── check_health.py              # Проверка /health, статусов и квот без показа секретов
-│   └── video_cli.py                 # Единый CLI для генерации фото, видео и речи без прокси-ошибок
+│   ├── parallel_upscale_4k.py       # Параллельная нарезка по 10 с + транзитный V2V → нативный 4K/1080p апскейл
+│   └── video_cli.py                 # Единый CLI (фото, видео, --upsample, --video V2V, data: URI) без прокси-ошибок
 └── skills/
     └── antigravity-video/
         ├── SKILL.md                 # Скилл для агента: как выбирать модель, экономить квоты и генерировать

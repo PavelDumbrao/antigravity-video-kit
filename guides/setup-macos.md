@@ -97,3 +97,44 @@ bash ~/hardcoding-video-stack/stop-all.sh
 bash ~/hardcoding-video-stack/start-all.sh
 ```
 Логи лежат в `~/hardcoding-video-stack/logs/vids2api.log` и `flow2api.log`.
+
+---
+
+## 7. Постоянный SSH-туннель через `LaunchAgent` (если сервисы на VPS)
+
+Если вы выбрали **Путь Б** (серверы крутятся в Docker на зарубежном VPS) и используете расширение `Flow2API-Token-Updater` в Chrome/Comet с интервалом `20` минут, удобно держать SSH-туннель `127.0.0.1:8000` (и `8687`) постоянно поднятым через системный `LaunchAgent`.
+
+Создайте файл `~/Library/LaunchAgents/com.local.video-stack-tunnel.plist` (подставьте свой SSH-алиас вместо `<YOUR_VPS_ALIAS>` и логи в `~/Library/Logs/`):
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.local.video-stack-tunnel</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/bin/ssh</string>
+        <string>-N</string>
+        <string>-o</string><string>BatchMode=yes</string>
+        <string>-o</string><string>ExitOnForwardFailure=yes</string>
+        <string>-o</string><string>ServerAliveInterval=30</string>
+        <string>-o</string><string>ServerAliveCountMax=3</string>
+        <string>-L</string><string>127.0.0.1:8000:127.0.0.1:8030</string>
+        <string>-L</string><string>127.0.0.1:8687:127.0.0.1:8031</string>
+        <string><YOUR_VPS_ALIAS></string>
+    </array>
+    <key>KeepAlive</key><true/>
+    <key>RunAtLoad</key><true/>
+    <key>ThrottleInterval</key><integer>10</integer>
+    <key>StandardOutPath</key><string>/tmp/video-stack-tunnel.out.log</string>
+    <key>StandardErrorPath</key><string>/tmp/video-stack-tunnel.err.log</string>
+</dict>
+</plist>
+```
+
+Запуск одной командой:
+```bash
+launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/com.local.video-stack-tunnel.plist
+```

@@ -12,12 +12,18 @@ Fixes all known out-of-the-box issues on Windows, macOS, and Chrome Manifest V3:
    - Allow *.usercontent.google.com media CDN hosts in _download_media & download_video
 3. Vids2API src/services/vids/video_input.py:
    - Raise MAX_VIDEO_BYTES from 50 MiB to 200 MiB for extended 1080p clips
-4. Flow2API-Token-Updater manifest.json + popup.js:
+4. Flow2API-Token-Updater manifest.json + popup.js + background.js:
    - Explicit http/https google.com + 127.0.0.1/localhost host_permissions
    - MV3 permissions.contains check before permissions.request
-5. Optional (--auto-sync-flow):
+   - 20-minute auto-push default (faster than server's 30-min refresh cycle) + 5-min retry
+5. Flow2API src/services/flow_{frontend,client,current}.py (PR #215):
+   - Accept & download signed lh3.googleusercontent.com/asb/... links from ogiZ0b (=s0)
+6. Flow2API src/services/flow_client.py (captcha auto-fallback):
+   - Auto-fallback from primary mode (flow2api_team/personal/browser) to configured
+     third-party solver (e.g. yescaptcha) with 180s unhealthy cooldown + >=500 check
+7. Optional (--auto-sync-flow / --auto-sync-vids / --auto-sync-all):
    - Provisions local_defaults.json (chmod 600 / icacls) and patches background.js
-     to prefill connection_token / apiUrl automatically when loaded in Chrome.
+     to prefill connection tokens automatically when loaded in Chrome.
 """
 
 from __future__ import annotations
@@ -392,7 +398,450 @@ def patch_flow_updater(updater_dir: Path) -> str:
         popup_path.write_text(popup_src, encoding="utf-8")
         changed = True
 
+    bg_path = updater_dir / "background.js"
+    if bg_path.exists():
+        bg_src = bg_path.read_text(encoding="utf-8-sig")
+        if "/* avk-updater-20m */" not in bg_src:
+            bg_changed = False
+            if "const DEFAULT_REFRESH_INTERVAL = 60;" in bg_src:
+                bg_src = bg_src.replace(
+                    "const DEFAULT_REFRESH_INTERVAL = 60;",
+                    "/* avk-updater-20m */\nconst DEFAULT_REFRESH_INTERVAL = 20;\nconst RETRY_ALARM_NAME = 'tokenRefreshRetry';",
+                    1,
+                )
+                bg_changed = True
+            old_alarm = """    chrome.alarms.create(ALARM_NAME, {
+        delayInMinutes: intervalMinutes,
+        periodInMinutes: intervalMinutes
+    });"""
+            new_alarm = """    await chrome.alarms.clear(RETRY_ALARM_NAME);
+    chrome.alarms.create(ALARM_NAME, {
+        delayInMinutes: 1,
+        periodInMinutes: intervalMinutes
+    });"""
+            if old_alarm in bg_src:
+                bg_src = bg_src.replace(old_alarm, new_alarm, 1)
+                bg_changed = True
+            old_on_alarm = """chrome.alarms.onAlarm.addListener(async (alarm) => {
+    if (alarm.name === ALARM_NAME) {"""
+            new_on_alarm = """chrome.alarms.onAlarm.addListener(async (alarm) => {
+    if (alarm.name === ALARM_NAME || alarm.name === RETRY_ALARM_NAME) {"""
+            if old_on_alarm in bg_src:
+                bg_src = bg_src.replace(old_on_alarm, new_on_alarm, 1)
+                old_fail = """        } else {
+            chrome.notifications.create({"""
+                new_fail = """        } else {
+            if (alarm.name === ALARM_NAME) {
+                chrome.alarms.create(RETRY_ALARM_NAME, { delayInMinutes: 5 });
+            }
+            chrome.notifications.create({"""
+                bg_src = bg_src.replace(old_fail, new_fail, 1)
+                bg_changed = True
+            if bg_changed:
+                bg_path.write_text(bg_src, encoding="utf-8")
+                changed = True
+
     return "APPLIED" if changed else "ALREADY_APPLIED"
+
+
+def patch_flow_signed_lh3(flow_dir: Path) -> str:
+    """Apply PR #215 fix for signed lh3.googleusercontent.com links returned by ogiZ0b."""
+    fe_path = flow_dir / "src" / "services" / "flow_frontend.py"
+    fc_path = flow_dir / "src" / "services" / "flow_client.py"
+    cur_path = flow_dir / "src" / "services" / "flow_current.py"
+    for p in (fe_path, fc_path, cur_path):
+        if not p.exists():
+            return f"FAILED (missing {p})"
+
+    fe_src = fe_path.read_text(encoding="utf-8-sig")
+    fc_src = fc_path.read_text(encoding="utf-8-sig")
+    cur_src = cur_path.read_text(encoding="utf-8-sig")
+
+    if "FLOW_SIGNED_IMAGE_URL_PREFIX" in fe_src and "_inline_signed_frontend_images" in fc_src:
+        return "ALREADY_APPLIED"
+
+    changed = False
+    if "FLOW_SIGNED_IMAGE_URL_PREFIX" not in fe_src:
+        if "import base64\n" not in fe_src:
+            if "import json\n" not in fe_src:
+                return f"FAILED (import anchor missing in {fe_path})"
+            fe_src = fe_src.replace("import json\n", "import base64\nimport json\n", 1)
+
+        cls_anchor = "class FlowFrontendMixin:"
+        if cls_anchor not in fe_src:
+            return f"FAILED (class anchor missing in {fe_path})"
+        fe_src = fe_src.replace(
+            cls_anchor,
+            'FLOW_SIGNED_IMAGE_URL_PREFIX = "https://lh3.googleusercontent.com/"\n'
+            '_LH3_SIZE_SUFFIX_RE = re.compile(r"=[a-z][^/=]*$", re.IGNORECASE)\n\n\n'
+            + cls_anchor,
+            1,
+        )
+
+        old_find = (
+            "        if isinstance(value, str):\n"
+            "            marker = f\"/{media_kind}/\"\n"
+            '            return value if value.startswith("https://") and marker in value else ""'
+        )
+        new_find = (
+            "        if isinstance(value, str):\n"
+            "            marker = f\"/{media_kind}/\"\n"
+            '            if value.startswith("https://") and marker in value:\n'
+            "                return value\n"
+            '            if media_kind == "image" and value.startswith(FLOW_SIGNED_IMAGE_URL_PREFIX):\n'
+            "                return value\n"
+            '            return ""'
+        )
+        if old_find not in fe_src:
+            return f"FAILED (_find_flow_content_url anchor missing in {fe_path})"
+        fe_src = fe_src.replace(old_find, new_find, 1)
+
+        old_uuid = (
+            "        elif isinstance(value, dict):\n"
+            "            for item in value.values():\n"
+            "                url = cls._find_flow_content_url(item, media_kind)\n"
+            "                if url:\n"
+            "                    return url\n"
+            '        return ""\n\n'
+            "    @staticmethod\n"
+            "    def _is_uuid(value: Any) -> bool:"
+        )
+        helper_methods = '''        elif isinstance(value, dict):
+            for item in value.values():
+                url = cls._find_flow_content_url(item, media_kind)
+                if url:
+                    return url
+        return ""
+
+    async def _inline_signed_frontend_images(
+        self,
+        result: Dict[str, Any],
+        google_cookies: Optional[str] = None,
+        token_id: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """Download signed lh3 image links (=s0) with the account session cookies."""
+        media_list = result.get("media") if isinstance(result, dict) else None
+        targets = []
+        for media in media_list if isinstance(media_list, list) else []:
+            image = media.get("image") if isinstance(media, dict) else None
+            generated = image.get("generatedImage") if isinstance(image, dict) else None
+            if not isinstance(generated, dict):
+                continue
+            url = str(generated.get("fifeUrl") or "")
+            if url.startswith(FLOW_SIGNED_IMAGE_URL_PREFIX) and "/image/" not in url:
+                targets.append((generated, url))
+        if not targets:
+            return result
+
+        cookie_storage = await self._resolve_flow_frontend_cookie_storage(
+            google_cookies=google_cookies, token_id=token_id
+        )
+        cookie_storage = self.get_updated_flow_cookies(cookie_storage) or cookie_storage
+        if not cookie_storage:
+            return result
+
+        async with AsyncSession(impersonate="chrome") as session:
+            for generated, url in targets:
+                try:
+                    content, content_type = await self._fetch_signed_flow_image(
+                        session, url, cookie_storage
+                    )
+                except Exception as error:
+                    debug_logger.log_warning(
+                        f"[IMAGE] Failed to download signed Flow image: {error}"
+                    )
+                    continue
+                generated["fifeUrl"] = (
+                    f"data:{content_type};base64,"
+                    + base64.b64encode(content).decode("ascii")
+                )
+        return result
+
+    @staticmethod
+    async def _fetch_signed_flow_image(
+        session: AsyncSession, url: str, cookie_storage: str
+    ) -> tuple[bytes, str]:
+        def headers_for(target: str) -> Dict[str, str]:
+            headers = {
+                "Accept": "image/avif,image/webp,image/png,image/*,*/*;q=0.8",
+                "Referer": "https://labs.google/",
+            }
+            cookie_header = serialize_cookie_header_for_url(cookie_storage, target)
+            if cookie_header:
+                headers["Cookie"] = cookie_header
+            return headers
+
+        current = url
+        response = None
+        for _ in range(6):
+            response = await session.get(
+                current, headers=headers_for(current), allow_redirects=False, timeout=90
+            )
+            location = response.headers.get("location")
+            if response.status_code in (301, 302, 303, 307, 308) and location:
+                current = urljoin(current, location)
+                continue
+            break
+        if response is None or response.status_code != 200 or not response.content:
+            raise RuntimeError(
+                f"HTTP {getattr(response, 'status_code', None)} for signed image link"
+            )
+
+        best = response
+        full_size_url = _LH3_SIZE_SUFFIX_RE.sub("", current) + "=s0"
+        if full_size_url != current:
+            full = await session.get(
+                full_size_url, headers=headers_for(full_size_url), timeout=90
+            )
+            if full.status_code == 200 and len(full.content or b"") > len(best.content):
+                best = full
+        content_type = (
+            (best.headers.get("content-type") or "image/png").split(";")[0].strip()
+        )
+        return best.content, content_type
+
+    @staticmethod
+    def _is_uuid(value: Any) -> bool:'''
+        if old_uuid not in fe_src:
+            return f"FAILED (_is_uuid anchor missing in {fe_path})"
+        fe_src = fe_src.replace(old_uuid, helper_methods, 1)
+        ast.parse(fe_src)
+        fe_path.write_text(fe_src, encoding="utf-8")
+        changed = True
+
+    if "_inline_signed_frontend_images" not in fc_src:
+        old_fc = (
+            "                    result = self._normalize_frontend_image_generation_response(\n"
+            "                        frontend_payload\n"
+            "                    )"
+        )
+        new_fc = old_fc + (
+            "\n                    result = await self._inline_signed_frontend_images(\n"
+            "                        result, google_cookies=frontend_cookie_storage\n"
+            "                    )"
+        )
+        if old_fc not in fc_src:
+            return f"FAILED (image normalize anchor missing in {fc_path})"
+        fc_src = fc_src.replace(old_fc, new_fc, 1)
+        ast.parse(fc_src)
+        fc_path.write_text(fc_src, encoding="utf-8")
+        changed = True
+
+    if "_inline_signed_frontend_images" not in cur_src:
+        old_cur = "                result = self._normalize_frontend_image_generation_response(payload)"
+        new_cur = old_cur + (
+            "\n                result = await self._inline_signed_frontend_images(\n"
+            "                    result, google_cookies=google_cookies, token_id=token_id\n"
+            "                )"
+        )
+        if old_cur not in cur_src:
+            return f"FAILED (image normalize anchor missing in {cur_path})"
+        cur_src = cur_src.replace(old_cur, new_cur, 1)
+        ast.parse(cur_src)
+        cur_path.write_text(cur_src, encoding="utf-8")
+        changed = True
+
+    return "APPLIED" if changed else "ALREADY_APPLIED"
+
+
+def patch_flow_captcha_fallback(flow_dir: Path) -> str:
+    """Add automatic YesCaptcha/third-party fallback and 180s team cooldown to FlowClient."""
+    fc_path = flow_dir / "src" / "services" / "flow_client.py"
+    if not fc_path.exists():
+        return f"FAILED (missing {fc_path})"
+    src = fc_path.read_text(encoding="utf-8-sig")
+    if "_resolve_recaptcha_method_candidates" in src:
+        return "ALREADY_APPLIED"
+
+    replacements = [
+        (
+            "        self._remote_browser_prefill_last_sent: Dict[str, float] = {}",
+            "        self._remote_browser_prefill_last_sent: Dict[str, float] = {}\n"
+            "        self._flow2api_team_cooldown_until: float = 0.0",
+            "flow_client:init",
+        ),
+        (
+            '''    def _resolve_third_party_captcha_method(self) -> Optional[str]:
+        """返回第一个已配置密钥的第三方打码方式（yescaptcha 优先）。
+
+        SPrCad 等 batchexecute RPC 只接受第三方打码 token；
+        browser/personal harvest 出的 token 会被 UNUSUAL_ACTIVITY 拒绝。
+        """
+        if config.captcha_method == FLOW2API_TEAM_CAPTCHA_METHOD:
+            # 内置团队打码始终可用（地址/密钥写死），优先作为第三方 token 来源。
+            return FLOW2API_TEAM_CAPTCHA_METHOD
+        for method, attr in (
+            ("yescaptcha", "yescaptcha_api_key"),
+            ("capmonster", "capmonster_api_key"),
+            ("ezcaptcha", "ezcaptcha_api_key"),
+            ("capsolver", "capsolver_api_key"),
+            ("captcharun", "captcharun_api_key"),
+            ("twocaptcha", "twocaptcha_api_key"),
+        ):
+            if str(getattr(config, attr, "") or "").strip():
+                return method
+        return None''',
+            '''    _THIRD_PARTY_CAPTCHA_KEY_ATTRS = (
+        ("yescaptcha", "yescaptcha_api_key"),
+        ("capmonster", "capmonster_api_key"),
+        ("ezcaptcha", "ezcaptcha_api_key"),
+        ("capsolver", "capsolver_api_key"),
+        ("captcharun", "captcharun_api_key"),
+        ("twocaptcha", "twocaptcha_api_key"),
+    )
+
+    def _is_flow2api_team_cooling_down(self) -> bool:
+        return time.monotonic() < float(
+            getattr(self, "_flow2api_team_cooldown_until", 0.0) or 0.0
+        )
+
+    def _mark_flow2api_team_unhealthy(self, cooldown_seconds: float = 180.0) -> None:
+        self._flow2api_team_cooldown_until = time.monotonic() + max(10.0, cooldown_seconds)
+
+    def _configured_third_party_captcha_methods(self) -> List[str]:
+        return [
+            method
+            for method, attr in self._THIRD_PARTY_CAPTCHA_KEY_ATTRS
+            if str(getattr(config, attr, "") or "").strip()
+        ]
+
+    def _resolve_recaptcha_method_candidates(
+        self, primary_method: Optional[str] = None
+    ) -> List[str]:
+        """Build ordered reCAPTCHA method list with automatic fallback (YesCaptcha priority)."""
+        primary = str(primary_method or getattr(config, "captcha_method", "") or "").strip()
+        configured = self._configured_third_party_captcha_methods()
+        candidates: List[str] = []
+        if primary:
+            candidates.append(primary)
+        for method in configured:
+            if method not in candidates:
+                candidates.append(method)
+        if FLOW2API_TEAM_CAPTCHA_METHOD not in candidates:
+            candidates.append(FLOW2API_TEAM_CAPTCHA_METHOD)
+        if (
+            self._is_flow2api_team_cooling_down()
+            and FLOW2API_TEAM_CAPTCHA_METHOD in candidates
+            and len(candidates) > 1
+        ):
+            candidates = [m for m in candidates if m != FLOW2API_TEAM_CAPTCHA_METHOD]
+        return candidates
+
+    def _resolve_third_party_captcha_method(self) -> Optional[str]:
+        """返回第一个已配置密钥的第三方打码方式（yescaptcha 优先）。
+
+        SPrCad 等 batchexecute RPC 只接受第三方打码 token；
+        browser/personal harvest 出的 token 会被 UNUSUAL_ACTIVITY 拒绝。
+        """
+        configured = self._configured_third_party_captcha_methods()
+        if config.captcha_method == FLOW2API_TEAM_CAPTCHA_METHOD:
+            if self._is_flow2api_team_cooling_down() and configured:
+                return configured[0]
+            return FLOW2API_TEAM_CAPTCHA_METHOD
+        if configured:
+            return configured[0]
+        return None''',
+            "flow_client:resolve_methods",
+        ),
+        (
+            '''        captcha_method = method_override or config.captcha_method
+        previous = self._get_captcha_request_context()
+        if previous.get("method") == "browser" and previous.get("owner") is asyncio.current_task():
+            await self._notify_browser_captcha_request_finished(previous.get("browser_ref"))
+        self._set_captcha_request_context({
+            "method": captcha_method, "token_id": token_id, "project_id": project_id,
+            "owner": asyncio.current_task(),
+        })
+        debug_logger.log_info(
+            f"[reCAPTCHA] 开始获取 token: method={captcha_method}, project_id={project_id}, action={action}"
+        )''',
+            '''        if method_override:
+            candidates = [str(method_override).strip()]
+        else:
+            candidates = self._resolve_recaptcha_method_candidates()
+        primary_method = candidates[0] if candidates else str(config.captcha_method or "").strip()
+
+        for idx, candidate in enumerate(candidates):
+            if idx > 0:
+                debug_logger.log_warning(
+                    f"[reCAPTCHA] {primary_method} 未返回可用 token，自动回退到 {candidate}"
+                )
+            token, browser_id = await self._get_recaptcha_token_single(
+                candidate,
+                project_id=project_id,
+                action=action,
+                token_id=token_id,
+                website_url=website_url,
+            )
+            if token:
+                if idx > 0:
+                    debug_logger.log_warning(
+                        f"[reCAPTCHA] 已通过回退渠道 {candidate} 成功获取 token (主渠道={primary_method})"
+                    )
+                return token, browser_id
+        return None, None
+
+    async def _get_recaptcha_token_single(
+        self,
+        captcha_method: str,
+        *,
+        project_id: str,
+        action: str = "IMAGE_GENERATION",
+        token_id: Optional[int] = None,
+        website_url: Optional[str] = None,
+    ) -> tuple[Optional[str], Optional[Union[int, str]]]:
+        previous = self._get_captcha_request_context()
+        if previous.get("method") == "browser" and previous.get("owner") is asyncio.current_task():
+            await self._notify_browser_captcha_request_finished(previous.get("browser_ref"))
+        self._set_captcha_request_context({
+            "method": captcha_method, "token_id": token_id, "project_id": project_id,
+            "owner": asyncio.current_task(),
+        })
+        debug_logger.log_info(
+            f"[reCAPTCHA] 开始获取 token: method={captcha_method}, project_id={project_id}, action={action}"
+        )''',
+            "flow_client:get_recaptcha_wrapper",
+        ),
+        (
+            '''                    debug_logger.log_info(
+                        f"[reCAPTCHA {method}] createTask response status: {result.status_code}"
+                    )
+                    result_json = result.json()''',
+            '''                    debug_logger.log_info(
+                        f"[reCAPTCHA {method}] createTask response status: {result.status_code}"
+                    )
+                    if result.status_code >= 500:
+                        debug_logger.log_warning(
+                            f"[reCAPTCHA {method}] createTask HTTP {result.status_code} ({base_url})"
+                        )
+                        if method == FLOW2API_TEAM_CAPTCHA_METHOD:
+                            self._mark_flow2api_team_unhealthy()
+                        return None
+                    result_json = result.json()''',
+            "flow_client:createTask_5xx",
+        ),
+        (
+            '''        except Exception as e:
+            debug_logger.log_error(f"[reCAPTCHA {method}] error: {str(e)}")
+            return None''',
+            '''        except Exception as e:
+            debug_logger.log_error(f"[reCAPTCHA {method}] error: {str(e)}")
+            if method == FLOW2API_TEAM_CAPTCHA_METHOD:
+                self._mark_flow2api_team_unhealthy()
+            return None''',
+            "flow_client:exception_cooldown",
+        ),
+    ]
+
+    for old, new, label in replacements:
+        count = src.count(old)
+        if count != 1:
+            return f"FAILED ({label}: expected 1 match, found {count} in {fc_path})"
+        src = src.replace(old, new, 1)
+
+    ast.parse(src)
+    fc_path.write_text(src, encoding="utf-8")
+    return "APPLIED"
 
 
 def parse_env(path: Path) -> dict[str, str]:
@@ -451,7 +900,7 @@ def configure_flow_autosync(base_dir: Path, email: str, connection_token: str | 
         "apiUrl": f"{flow_url}/api/plugin/update-token",
         "connectionToken": tok,
         "loginAccount": email.strip().lower(),
-        "refreshInterval": 60,
+        "refreshInterval": 20,
     }
     defaults_path = updater_dir / "local_defaults.json"
     defaults_path.write_text(json.dumps(defaults, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -484,7 +933,7 @@ async function loadLocalDefaultsIfNeeded() {
             apiUrl: cur.apiUrl || defaults.apiUrl,
             connectionToken: cur.connectionToken || defaults.connectionToken,
             loginAccount: cur.loginAccount || defaults.loginAccount || '',
-            refreshInterval: cur.refreshInterval || defaults.refreshInterval || 60
+            refreshInterval: cur.refreshInterval || defaults.refreshInterval || 20
         };
         if (merged.loginAccount) {
             await saveConfig(merged);
@@ -677,6 +1126,7 @@ def main() -> int:
 
     base_dir = args.base.expanduser().resolve()
     vids_dir = base_dir / "vids2api"
+    flow_dir = base_dir / "flow2api"
     updater_dir = base_dir / "Flow2API-Token-Updater"
 
     results = [
@@ -685,15 +1135,17 @@ def main() -> int:
         ("3. vids2api/src/services/vids/client.py", patch_vids_client(vids_dir)),
         ("4. vids2api/src/services/vids/video_input.py", patch_vids_video_input(vids_dir)),
         ("5. Flow2API-Token-Updater", patch_flow_updater(updater_dir)),
+        ("6. flow2api signed lh3 images (PR #215)", patch_flow_signed_lh3(flow_dir)),
+        ("7. flow2api captcha auto-fallback", patch_flow_captcha_fallback(flow_dir)),
     ]
 
     if args.auto_sync_flow or args.auto_sync_all:
         results.append(
-            ("6. Flow2API-Token-Updater auto-sync", configure_flow_autosync(base_dir, args.email, args.connection_token))
+            ("8. Flow2API-Token-Updater auto-sync", configure_flow_autosync(base_dir, args.email, args.connection_token))
         )
     if args.auto_sync_vids or args.auto_sync_all:
         results.append(
-            ("7. Vids2API extension auto-sync", configure_vids_autosync(base_dir, args.vids_push_token, args.vids_remark))
+            ("9. Vids2API extension auto-sync", configure_vids_autosync(base_dir, args.vids_push_token, args.vids_remark))
         )
 
     failed = False
